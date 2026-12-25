@@ -8,14 +8,18 @@ let sourcePath = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ni
 let source = sourcePath.flatMap { NSImage(contentsOfFile: $0) }
 if sourcePath != nil && source == nil { print("读不到图片 \(sourcePath!)"); exit(1) }
 
-let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("SnapLite.iconset")
-try? FileManager.default.removeItem(at: tmp)
+let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("SnapLite-\(UUID()).iconset")
 try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
 
 func render(_ px: Int) -> Data {
-    let img = NSImage(size: NSSize(width: px, height: px))
-    img.lockFocus()
-    NSGraphicsContext.current?.imageInterpolation = .high
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px,
+                               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let context = NSGraphicsContext(bitmapImageRep: rep)!
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = context
+    context.imageInterpolation = .high
     let s = CGFloat(px)
     // macOS 图标：内容占画布 824/1024，圆角约为边长的 22.5%
     let inset = s * (1 - 824.0 / 1024.0) / 2
@@ -58,8 +62,6 @@ func render(_ px: Int) -> Data {
             tinted.draw(in: NSRect(x: (s - size.width) / 2, y: (s - size.height) / 2, width: size.width, height: size.height))
         }
     }
-    img.unlockFocus()
-    let rep = NSBitmapImageRep(data: img.tiffRepresentation!)!
     return rep.representation(using: .png, properties: [:])!
 }
 
@@ -72,4 +74,6 @@ p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
 p.arguments = ["-c", "icns", tmp.path, "-o", out]
 try! p.run()
 p.waitUntilExit()
+try? FileManager.default.removeItem(at: tmp)
 print(p.terminationStatus == 0 ? "生成 \(out)" : "iconutil 失败")
+exit(p.terminationStatus)

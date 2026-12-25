@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>SnapLite App Icon</title>
+  <path fill="#fff" d="M0 0h256v256H0z"/>
+  <g transform="translate(10.24 10.24) scale(.92)">
+    <path transform="translate(4 -4)" fill="#000" fill-rule="evenodd" d="M44 44h39a8 8 0 0 1 8 8v6h88a24 24 0 0 1 24 24v83h1a8 8 0 0 1 8 8v39a8 8 0 0 1-8 8h-39a8 8 0 0 1-8-8v-6H76a24 24 0 0 1-24-24V99h-8a8 8 0 0 1-8-8V52a8 8 0 0 1 8-8Zm47 34v13a8 8 0 0 1-8 8H72v83a4 4 0 0 0 4 4h81v-13a8 8 0 0 1 8-8h18V82a4 4 0 0 0-4-4Z"/>
+  </g>
+</svg>
