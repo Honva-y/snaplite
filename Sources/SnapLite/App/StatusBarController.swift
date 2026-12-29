@@ -58,6 +58,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         settings.keyEquivalent = ","
         settings.keyEquivalentModifierMask = .command
         menu.addItem(.separator())
+        AppUpdates.shared.addItems(to: menu)
         let quit = add("退出 SnapLite", #selector(quit))
         quit.keyEquivalent = "q"
         quit.keyEquivalentModifierMask = .command

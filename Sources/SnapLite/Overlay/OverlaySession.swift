@@ -6,7 +6,7 @@ final class OverlaySession {
     enum Mode { case region, scrollRegion, window }
 
     /// 选区确定后用户选择的动作
-    enum RegionAction: Equatable { case capture, pin, scroll }
+    enum RegionAction: Equatable { case capture, pin, scroll, ocr }
 
     enum Result {
         case cancelled

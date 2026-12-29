@@ -97,10 +97,13 @@ final class CaptureCoordinator {
             switch action {
             case .scroll:
                 startScroll(snap, rect)
-            case .capture, .pin:
+            case .capture, .pin, .ocr:
                 if let img = snap.crop(localRect: rect) {
                     let final = AnnotationRenderer.render(image: img, annotations: annotations, cropOrigin: rect.origin, scale: snap.scale)
-                    if action == .pin {
+                    if action == .ocr {
+                        RecognitionProgress().start(final) { [weak self] in self?.finish() }
+                        return
+                    } else if action == .pin {
                         PinnedWindow.pin(image: final, scale: snap.scale, screenLocalRect: rect, snapshot: snap)
                     } else {
                         Exporter.export(final, scale: snap.scale)

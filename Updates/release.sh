@@ -1,0 +1,50 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+notes="${1:?请填写更新说明}"
+app="build/SnapLite.app"
+if [[ "${2:-}" != --package-only ]]; then
+    ARCHS="arm64 x86_64" bash Scripts/build-app.sh
+fi
+version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+[[ "$version" =~ ^[0-9]+(\.[0-9]+){2}$ ]] || exit 2
+repo=Honva-y/app-updates
+tag="snaplite-v$version"
+url="https://github.com/$repo/releases/download/$tag"
+out="build/releases/$version"
+feed="repos/$repo/contents/SnapLite/appcast.xml"
+python3 Updates/appcast.py "$app" "$out" "$url" "$notes"
+if [[ "${2:-}" != --publish ]]; then
+    echo "仅生成本地文件：$out"
+    exit 0
+fi
+
+# 读取现有清单，拒绝回退版本。写入时带上 SHA，避免覆盖并发发布。
+args=()
+if gh api "$feed" > "$out/previous.json" 2>"$out/api.log"; then
+    sha=$(python3 - "$out/previous.json" "$version" <<'PY'
+import base64, json, sys, xml.etree.ElementTree as ET
+old = json.load(open(sys.argv[1]))
+root = ET.fromstring(base64.b64decode(old["content"]))
+if int(root.findtext("./channel/item/{*}version")) >= int(ET.parse(sys.argv[1].replace("previous.json", "appcast.xml")).findtext("./channel/item/{*}version")):
+    sys.exit("请递增 CFBundleVersion 后重试")
+previous = root.findtext("./channel/item/{*}shortVersionString")
+if tuple(map(int, sys.argv[2].split("."))) <= tuple(map(int, previous.split("."))):
+    sys.exit("发布版本必须高于 " + previous)
+print(old["sha"])
+PY
+)
+    args+=(-f "sha=$sha")
+elif ! grep -q 'HTTP 404' "$out/api.log"; then
+    cat "$out/api.log" >&2
+    exit 1
+fi
+gh release create "$tag" -R "$repo" --title "SnapLite $version" --notes "$notes" \
+    "$out/SnapLite-$version.zip" "$out/appcast.xml"
+# 先确认公网可下载且字节一致，再切换客户端使用的更新清单。
+curl -fsSL --retry 3 "$url/SnapLite-$version.zip" -o "$out/download.zip"
+cmp "$out/SnapLite-$version.zip" "$out/download.zip"
+rm "$out/download.zip"
+gh api --method PUT "$feed" -f message="发布SnapLite $version 更新清单" \
+    -f content="$(base64 < "$out/appcast.xml" | tr -d '\n')" \
+    ${args[@]+"${args[@]}"} --jq .content.html_url

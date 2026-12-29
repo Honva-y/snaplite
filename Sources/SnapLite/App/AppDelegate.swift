@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppUpdates.shared.start()
         statusBar = StatusBarController(coordinator: coordinator, openSettings: { [weak self] in self?.showSettings() })
         coordinator.onCountdown = { [weak self] remaining in self?.statusBar.showCountdown(remaining) }
         registerHotkeys()

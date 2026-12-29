@@ -22,6 +22,7 @@ final class Preferences: ObservableObject {
     /// 临时目录里的截图保留天数
     @Published var tempRetentionDays: Int { didSet { d.set(tempRetentionDays, forKey: "tempRetentionDays") } }
     @Published var annotationColor: NSColor { didSet { d.set(annotationColor.hexString, forKey: "annotationColor") } }
+    @Published var rectLineWidth: Double { didSet { d.set(rectLineWidth, forKey: "rectLineWidth") } }
     @Published var annotationFontSize: Double { didSet { d.set(annotationFontSize, forKey: "annotationFontSize") } }
 
     @Published var saveDirectory: String { didSet { d.set(saveDirectory, forKey: "saveDirectory") } }
@@ -46,6 +47,7 @@ final class Preferences: ObservableObject {
         saveLocation = SaveLocation(rawValue: d.string(forKey: "saveLocation") ?? "") ?? .temporary
         tempRetentionDays = d.object(forKey: "tempRetentionDays") as? Int ?? 7
         annotationColor = d.string(forKey: "annotationColor").flatMap(NSColor.init(hexString:)) ?? AnnotationRenderer.palette[0]
+        rectLineWidth = d.object(forKey: "rectLineWidth") as? Double ?? 3
         annotationFontSize = d.object(forKey: "annotationFontSize") as? Double ?? 18
         format = Format(rawValue: d.string(forKey: "format") ?? "") ?? .png
         jpgQuality = d.object(forKey: "jpgQuality") as? Double ?? 0.9

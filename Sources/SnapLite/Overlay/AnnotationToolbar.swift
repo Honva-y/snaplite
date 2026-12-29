@@ -4,8 +4,10 @@ import AppKit
 final class AnnotationToolbar: NSView {
     var onTool: ((AnnotationTool) -> Void)?
     var onColor: ((NSColor) -> Void)?
+    var onRectWidth: ((CGFloat) -> Void)?
     var onFontSize: ((CGFloat) -> Void)?
     var onUndo: (() -> Void)?
+    var onOCR: (() -> Void)?
     var onPin: (() -> Void)?
     var onScroll: (() -> Void)?
     var onDone: (() -> Void)?
@@ -14,9 +16,15 @@ final class AnnotationToolbar: NSView {
     private var toolButtons: [AnnotationTool: NSButton] = [:]
     private var swatches: [SwatchButton] = []
     private let undoButton: NSButton
-    private let fontSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
 
-    init(allowAnnotations: Bool, initialColor: NSColor, initialFontSize: CGFloat) {
+    private var fontSize: CGFloat
+    private var rectWidth: CGFloat
+    private var showingRectWidth = false
+
+    init(allowAnnotations: Bool, initialColor: NSColor, initialFontSize: CGFloat, initialRectWidth: CGFloat) {
+        fontSize = initialFontSize
+        rectWidth = initialRectWidth
         undoButton = NSButton()
         super.init(frame: .zero)
         wantsLayer = true
@@ -25,7 +33,12 @@ final class AnnotationToolbar: NSView {
 
         var views: [NSView] = []
         if allowAnnotations {
-            let rect = makeButton("rectangle", tip: "矩形框 (R)", action: #selector(rectTapped))
+            let edit = makeButton("cursorarrow", tip: "编辑标注 (V)，双击修改文字", action: #selector(editTapped))
+            let number = makeButton("1.circle", tip: "自动编号 (N)", action: #selector(numberTapped))
+            let ocr = makeButton("text.viewfinder", tip: "识别选区文字 (O)", action: #selector(ocrTapped))
+            toolButtons[.edit] = edit
+            toolButtons[.number] = number
+            let rect = makeButton("rectangle", tip: "矩形框 (R)，滚轮调节线宽", action: #selector(rectTapped))
             let arrow = makeButton("arrow.up.right", tip: "箭头 (A)", action: #selector(arrowTapped))
             let pen = makeButton("pencil.tip", tip: "画笔 (P)", action: #selector(penTapped))
             let mosaic = makeButton("checkerboard.rectangle", tip: "打码 (M)", action: #selector(mosaicTapped))
@@ -35,17 +48,15 @@ final class AnnotationToolbar: NSView {
             toolButtons[.pen] = pen
             toolButtons[.mosaic] = mosaic
             toolButtons[.text] = text
-            for size in AnnotationRenderer.fontSizes { fontSizePopup.addItem(withTitle: "\(Int(size))") }
-            fontSizePopup.selectItem(withTitle: "\(Int(initialFontSize))")
-            fontSizePopup.isBordered = false
-            fontSizePopup.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            fontSizePopup.contentTintColor = .white
-            fontSizePopup.toolTip = "文字大小"
-            fontSizePopup.target = self
-            fontSizePopup.action = #selector(fontSizeChanged)
-            fontSizePopup.translatesAutoresizingMaskIntoConstraints = false
-            fontSizePopup.widthAnchor.constraint(equalToConstant: 52).isActive = true
-            views += [rect, arrow, pen, mosaic, text, fontSizePopup, separator()]
+            updateSizeMenu()
+            sizePopup.isBordered = false
+            sizePopup.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            sizePopup.contentTintColor = .white
+            sizePopup.target = self
+            sizePopup.action = #selector(sizeChanged)
+            sizePopup.translatesAutoresizingMaskIntoConstraints = false
+            sizePopup.widthAnchor.constraint(equalToConstant: 52).isActive = true
+            views += [edit, rect, arrow, pen, mosaic, text, number, sizePopup, separator()]
             for c in AnnotationRenderer.palette {
                 let s = SwatchButton(color: c)
                 s.target = self
@@ -57,7 +68,7 @@ final class AnnotationToolbar: NSView {
             configure(undoButton, "arrow.uturn.backward", tip: "撤销 (⌘Z)", action: #selector(undoTapped))
             let pin = makeButton("pin", tip: "钉在桌面 (⌘P)", action: #selector(pinTapped))
             let scroll = makeButton("rectangle.expand.vertical", tip: "从此选区开始滚动截图 (⌘L)", action: #selector(scrollTapped))
-            views += [separator(), undoButton, separator(), pin, scroll, separator()]
+            views += [separator(), undoButton, separator(), ocr, pin, scroll, separator()]
         }
         let done = makeButton("checkmark", tip: "完成（双击选区 / 回车）", action: #selector(doneTapped))
         done.contentTintColor = NSColor(srgbRed: 0.3, green: 0.85, blue: 0.4, alpha: 1)
@@ -86,6 +97,10 @@ final class AnnotationToolbar: NSView {
     override var isFlipped: Bool { true }
 
     func setTool(_ tool: AnnotationTool) {
+        if showingRectWidth != tool.usesStroke {
+            showingRectWidth = tool.usesStroke
+            updateSizeMenu()
+        }
         for (t, b) in toolButtons {
             b.layer?.backgroundColor = t == tool ? NSColor.white.withAlphaComponent(0.25).cgColor : nil
         }
@@ -127,13 +142,59 @@ final class AnnotationToolbar: NSView {
         return v
     }
 
+    @objc private func editTapped() { onTool?(.edit) }
+    @objc private func numberTapped() { onTool?(.number) }
+    @objc private func ocrTapped() { onOCR?() }
+
+    func showStyle(of annotation: Annotation?, width: CGFloat, size: CGFloat, color: NSColor) {
+        showingRectWidth = annotation?.kind.usesStroke ?? false
+        rectWidth = annotation?.lineWidth ?? width
+        fontSize = annotation?.fontSize ?? size
+        setColor(annotation?.color ?? color)
+        updateSizeMenu()
+    }
+
     @objc private func rectTapped() { onTool?(.rect) }
     @objc private func arrowTapped() { onTool?(.arrow) }
     @objc private func penTapped() { onTool?(.pen) }
     @objc private func mosaicTapped() { onTool?(.mosaic) }
     @objc private func textTapped() { onTool?(.text) }
-    @objc private func fontSizeChanged() {
-        if let t = fontSizePopup.titleOfSelectedItem, let v = Double(t) { onFontSize?(CGFloat(v)) }
+    private func updateSizeMenu() {
+        sizePopup.removeAllItems()
+        sizePopup.toolTip = showingRectWidth ? "线宽（点），可用滚轮调节" : "文字大小"
+        let sizes: [CGFloat] = showingRectWidth ? [1, 2, 3, 4, 6, 8] : AnnotationRenderer.fontSizes
+        for size in sizes {
+            sizePopup.addItem(withTitle: String(Int(size)))
+            if showingRectWidth {
+                let sample = NSImage(size: NSSize(width: 16, height: 12), flipped: false) { bounds in
+                    NSColor.black.setFill()
+                    NSRect(x: 0, y: floor(bounds.midY - size / 2), width: bounds.width, height: size).fill()
+                    return true
+                }
+                sample.isTemplate = true
+                sizePopup.lastItem?.image = sample
+            }
+        }
+        sizePopup.selectItem(withTitle: String(Int(showingRectWidth ? rectWidth : fontSize)))
+    }
+
+    func stepRectWidth(by step: Int) {
+        guard showingRectWidth else { return }
+        let index = sizePopup.indexOfSelectedItem + step
+        guard (0..<sizePopup.numberOfItems).contains(index) else { return }
+        sizePopup.selectItem(at: index)
+        sizeChanged()
+    }
+
+    @objc private func sizeChanged() {
+        guard let title = sizePopup.titleOfSelectedItem, let value = Double(title) else { return }
+        if showingRectWidth {
+            rectWidth = CGFloat(value)
+            onRectWidth?(rectWidth)
+        } else {
+            fontSize = CGFloat(value)
+            onFontSize?(fontSize)
+        }
     }
     @objc private func undoTapped() { onUndo?() }
     @objc private func doneTapped() { onDone?() }

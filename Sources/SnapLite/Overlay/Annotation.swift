@@ -1,7 +1,9 @@
 import AppKit
 
 enum AnnotationTool: Equatable {
-    case none, rect, arrow, pen, mosaic, text
+    case none, rect, arrow, pen, mosaic, text, number, edit
+
+    var usesStroke: Bool { self == .rect || self == .pen || self == .arrow }
 }
 
 /// 一条标注，坐标为覆盖层视图坐标（左上原点，点）。
@@ -129,7 +131,16 @@ enum AnnotationRenderer {
             guard !a.text.isEmpty else { return }
             let attr = NSAttributedString(string: a.text, attributes: textAttributes(color: a.color, size: a.fontSize * scale))
             attr.draw(at: s)
-        case .none:
+        case .number:
+            let radius = a.fontSize * 0.8 * scale
+            NSBezierPath(ovalIn: CGRect(x: s.x-radius, y: s.y-radius, width: radius*2, height: radius*2)).fill()
+            let rgb = a.color.usingColorSpace(.sRGB) ?? .red
+            let light = rgb.redComponent * 0.299 + rgb.greenComponent * 0.587 + rgb.blueComponent * 0.114
+            let label = NSAttributedString(string: a.text, attributes: [
+                .font: NSFont.boldSystemFont(ofSize: radius * (a.text.count > 2 ? 0.74 : 1)),
+                .foregroundColor: light > 0.62 ? NSColor.black : NSColor.white])
+            label.draw(at: CGPoint(x: s.x-label.size().width/2, y: s.y-label.size().height/2))
+        case .none, .edit:
             break
         }
     }

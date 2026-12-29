@@ -30,8 +30,17 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     private var tool: AnnotationTool = .none
     private var color: NSColor
+    private var lastWidthStep: (direction: Int, time: TimeInterval)?
+    private var widthScrollDelta: CGFloat = 0
+    private var rectLineWidth = CGFloat(Preferences.shared.rectLineWidth)
     private var fontSize: CGFloat
     private var annotations: [Annotation] = []
+    private var undoStack: [[Annotation]] = []
+    private var redoStack: [[Annotation]] = []
+    private var selectedIndex: Int?
+    private var editingTextIndex: Int?
+    private var editRecorded = false
+    private var editDrag: (original: Annotation, origin: CGPoint, handle: Int?)?
     private var currentAnnotation: Annotation?
     private var toolbar: AnnotationToolbar?
     private var textEditor: NSTextField?
@@ -154,6 +163,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         phase = .selecting
         selection = nil
         finishTextEditing(save: false)
+        clearEdit()
+        undoStack.removeAll()
+        redoStack.removeAll()
         annotations.removeAll()
         currentAnnotation = nil
         toolbar?.removeFromSuperview()
@@ -167,24 +179,52 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         finishTextEditing(save: true)
         guard let sel = selection?.integral, sel.width >= 2, sel.height >= 2 else { return }
         Preferences.shared.annotationColor = color
+        Preferences.shared.rectLineWidth = Double(rectLineWidth)
         Preferences.shared.annotationFontSize = Double(fontSize)
         session.didSelectRegion(sel, annotations: annotations, action: action, in: snapshot)
     }
 
     private func showToolbar() {
         toolbar?.removeFromSuperview()
-        let tb = AnnotationToolbar(allowAnnotations: allowAnnotations, initialColor: color, initialFontSize: fontSize)
+        let tb = AnnotationToolbar(allowAnnotations: allowAnnotations, initialColor: color, initialFontSize: fontSize,
+                                   initialRectWidth: rectLineWidth)
+        tb.onRectWidth = { [weak self] width in
+            guard let self else { return }
+            if let i = self.selectedIndex {
+                self.recordChange()
+                self.annotations[i].lineWidth = width
+                return
+            }
+            self.rectLineWidth = width
+            if self.currentAnnotation?.kind.usesStroke == true {
+                self.currentAnnotation?.lineWidth = width
+                self.needsDisplay = true
+            }
+        }
         tb.onTool = { [weak self] t in self?.setTool(t) }
         tb.onColor = { [weak self] c in
-            self?.color = c
-            self?.toolbar?.setColor(c)
+            guard let self else { return }
+            if let i = self.selectedIndex {
+                self.recordChange()
+                self.annotations[i].color = c
+            } else {
+                self.color = c
+            }
+            self.toolbar?.setColor(c)
         }
         tb.onFontSize = { [weak self] size in
             guard let self else { return }
-            self.fontSize = size
+            if let i = self.selectedIndex {
+                guard [.text, .number].contains(self.annotations[i].kind) else { return }
+                self.recordChange()
+                self.annotations[i].fontSize = size
+            } else {
+                self.fontSize = size
+            }
             self.textEditor?.font = AnnotationRenderer.font(size: size)
             self.textEditor?.frame.size.height = size + 10
         }
+        tb.onOCR = { [weak self] in self?.commit(.ocr) }
         tb.onUndo = { [weak self] in self?.undo() }
         tb.onDone = { [weak self] in self?.commit() }
         tb.onPin = { [weak self] in self?.commit(.pin) }
@@ -211,6 +251,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     private func setTool(_ t: AnnotationTool) {
         guard allowAnnotations else { return }
         finishTextEditing(save: true)
+        widthScrollDelta = 0
+        clearEdit()
+        lastWidthStep = nil
         tool = (tool == t) ? .none : t
         toolbar?.setTool(tool)
         if let m = mouse { updateCursor(at: m) }
@@ -224,15 +267,17 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = AnnotationRenderer.font(size: fontSize)
-        field.textColor = color
+        let existing = editingTextIndex.map { annotations[$0] }
+        field.stringValue = existing?.text ?? ""
+        field.font = AnnotationRenderer.font(size: existing?.fontSize ?? fontSize)
+        field.textColor = existing?.color ?? color
         field.placeholderString = "输入文字，回车确定"
         field.delegate = self
         field.lineBreakMode = .byClipping
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         let width = max(80, sel.maxX - p.x)
-        field.frame = CGRect(x: p.x - 2, y: p.y - 2, width: width, height: fontSize + 10)
+        field.frame = CGRect(x: p.x - 2, y: p.y - 2, width: width, height: (existing?.fontSize ?? fontSize) + 10)
         addSubview(field)
         textEditor = field
         textEditorOrigin = p
@@ -245,7 +290,15 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         field.delegate = nil
         field.removeFromSuperview()
-        if save, !text.isEmpty {
+        let index = editingTextIndex
+        editingTextIndex = nil
+        if let i = index {
+            if save, !text.isEmpty, annotations[i].text != text {
+                recordChange()
+                annotations[i].text = text
+            }
+        } else if save, !text.isEmpty {
+            recordChange()
             var a = Annotation(kind: .text, start: textEditorOrigin, end: textEditorOrigin, color: color)
             a.text = text
             a.fontSize = fontSize
@@ -268,10 +321,58 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         return false
     }
 
-    private func undo() {
-        guard !annotations.isEmpty else { return }
-        annotations.removeLast()
+    private func selectAnnotation(_ index: Int?) {
+        selectedIndex = index
+        toolbar?.showStyle(of: index.map { annotations[$0] }, width: rectLineWidth, size: fontSize, color: color)
         needsDisplay = true
+    }
+
+    private func clearEdit() {
+        editDrag = nil
+        editRecorded = false
+        if selectedIndex != nil { selectAnnotation(nil) }
+    }
+
+    private func recordChange() {
+        undoStack.append(annotations)
+        if undoStack.count > 100 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        needsDisplay = true
+    }
+
+    private func undo(redo: Bool = false) {
+        finishTextEditing(save: true)
+        guard currentAnnotation == nil, editDrag == nil else { return }
+        if redo {
+            guard let next = redoStack.popLast() else { return }
+            undoStack.append(annotations)
+            annotations = next
+        } else {
+            guard let previous = undoStack.popLast() else { return }
+            redoStack.append(annotations)
+            annotations = previous
+        }
+        clearEdit()
+        needsDisplay = true
+    }
+
+    private func beginEdit(at p: CGPoint, in sel: CGRect, doubleClick: Bool) {
+        finishTextEditing(save: true)
+        if let i = selectedIndex, let handle = annotations[i].handles.firstIndex(where: {
+            hypot($0.x - p.x, $0.y - p.y) <= 7
+        }) {
+            editDrag = (annotations[i], p, handle)
+            return
+        }
+        let index = annotations.lastIndex { $0.contains(p) }
+        selectAnnotation(index)
+        guard let i = index else { return }
+        if doubleClick, annotations[i].kind == .text {
+            editingTextIndex = i
+            beginTextEditing(at: annotations[i].start, in: sel)
+        } else {
+            editDrag = (annotations[i], p, nil)
+        }
     }
 
     // MARK: - 鼠标
@@ -291,6 +392,33 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if dragStart == nil { clearHover() }
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        let kind = selectedIndex.map { annotations[$0].kind } ?? tool
+        guard phase == .selected, kind.usesStroke, dragKind == nil, editDrag == nil else {
+            super.scrollWheel(with: event)
+            return
+        }
+        guard event.momentumPhase.isEmpty else { return }
+        let delta = event.scrollingDeltaY * (event.isDirectionInvertedFromDevice ? -1 : 1)
+        guard abs(delta) > abs(event.scrollingDeltaX) else { return }
+
+        // 普通滚轮每格调一档，触控板累计位移，避免轻扫直接跳到极值。
+        if event.hasPreciseScrollingDeltas {
+            if event.phase.contains(.began) || widthScrollDelta * delta < 0 {
+                widthScrollDelta = 0
+            }
+            widthScrollDelta += delta
+            guard abs(widthScrollDelta) >= 24 else { return }
+            widthScrollDelta.formTruncatingRemainder(dividingBy: 24)
+        }
+        // 同一格滚轮可能连续上报多次。按上次生效时间限频，反向立即响应。
+        let direction = delta > 0 ? 1 : -1
+        if let last = lastWidthStep, last.direction == direction,
+           event.timestamp < last.time + 0.080 { return }
+        lastWidthStep = (direction, event.timestamp)
+        toolbar?.stepRectWidth(by: direction)
+    }
+
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         mouse = p
@@ -302,6 +430,18 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 dragStartRect = sel
                 return
             case .inside:
+                if tool == .edit {
+                    beginEdit(at: p, in: sel, doubleClick: event.clickCount == 2)
+                    return
+                }
+                if tool == .number {
+                    recordChange()
+                    var a = Annotation(kind: .number, start: p, end: p, color: color)
+                    a.fontSize = fontSize
+                    a.text = String(1 + (annotations.filter { $0.kind == .number }.compactMap { Int($0.text) }.max() ?? 0))
+                    annotations.append(a)
+                    return
+                }
                 if event.clickCount == 2 {
                     commit()
                     return
@@ -313,6 +453,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 }
                 if tool != .none {
                     var a = Annotation(kind: tool, start: p, end: p, color: color)
+                    if tool.usesStroke { a.lineWidth = rectLineWidth }
                     if tool == .pen { a.points = [p] }
                     currentAnnotation = a
                     dragStart = p
@@ -339,6 +480,12 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         mouse = p
+        if let drag = editDrag, let i = selectedIndex, let sel = selection {
+            if !editRecorded { recordChange(); editRecorded = true }
+            annotations[i] = drag.original.dragged(from: drag.origin, to: p, handle: drag.handle, in: sel)
+            needsDisplay = true
+            return
+        }
         if let kind = dragKind {
             let dx = p.x - dragOrigin.x, dy = p.y - dragOrigin.y
             var r = dragStartRect
@@ -373,6 +520,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         defer { dragStart = nil }
+        if editDrag != nil {
+            editDrag = nil
+            editRecorded = false
+            return
+        }
         if dragKind != nil {
             dragKind = nil
             if let sel = selection { selection = sel.integral }
@@ -384,7 +536,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if let a = currentAnnotation {
             currentAnnotation = nil
             let keep = a.kind == .pen ? a.points.count >= 2 : a.length >= 4
-            if keep { annotations.append(a) }
+            if keep { recordChange(); annotations.append(a) }
             needsDisplay = true
             return
         }
@@ -428,6 +580,18 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             } else if let w = hoverWindow {
                 if mode == .window { session.didSelectWindow(w, in: snapshot) } else { selection = localRect(of: w).integral; enterSelected() }
             }
+        case (6, [.command, .shift]):
+            undo(redo: true)
+        case (51, []), (117, []):
+            if let i = selectedIndex {
+                recordChange()
+                annotations.remove(at: i)
+                clearEdit()
+            }
+        case (9, []): setTool(.edit)
+        case (45, []): setTool(.number)
+        case (31, []):
+            if allowAnnotations, phase == .selected { commit(.ocr) }
         case (6, .command): // ⌘Z
             undo()
         case (35, .command): // ⌘P 钉在桌面
@@ -467,7 +631,10 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if let sel = selection, !sel.isEmpty {
             ctx.saveGraphicsState()
             NSBezierPath(rect: sel).addClip()
-            for a in annotations { AnnotationRenderer.draw(a, source: snapshot.image, sourceScale: snapshot.scale) }
+            for (i, a) in annotations.enumerated() where i != editingTextIndex {
+                AnnotationRenderer.draw(a, source: snapshot.image, sourceScale: snapshot.scale)
+            }
+            if let i = selectedIndex, editingTextIndex == nil { annotations[i].drawSelection() }
             if let a = currentAnnotation { AnnotationRenderer.draw(a, source: snapshot.image, sourceScale: snapshot.scale) }
             ctx.restoreGraphicsState()
 
@@ -492,7 +659,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if phase == .selecting && dragStart == nil {
             drawHint(selectingHint)
         } else if phase == .selected && annotations.isEmpty && currentAnnotation == nil {
-            drawHint(allowAnnotations ? "双击或回车完成 · ⌘P 钉在桌面 · ⌘L 滚动截图 · R 矩形 A 箭头 P 画笔 M 打码 T 文字" : "双击或回车开始 · 拖动选区移动，拖边缘调整")
+            drawHint(allowAnnotations ? "双击或回车完成 · ⌘P 钉在桌面 · ⌘L 滚动截图 · V 编辑 R 矩形 A 箭头 P 画笔 M 打码 T 文字 N 编号 O 识字" : "双击或回车开始 · 拖动选区移动，拖边缘调整")
         }
     }
 
