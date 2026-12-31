@@ -1,17 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source Updates/signing.sh
 notes="${1:?请填写更新说明}"
 app="build/SnapLite.app"
 if [[ "${2:-}" != --package-only ]]; then
-    ARCHS="arm64 x86_64" bash Scripts/build-app.sh
+    SIGN_IDENTITY="$HONVA_CERT" ARCHS="arm64 x86_64" bash Scripts/build-app.sh
 fi
+verify_release_identity "$app"
 version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
 [[ "$version" =~ ^[0-9]+(\.[0-9]+){2}$ ]] || exit 2
 repo=Honva-y/app-updates
 tag="snaplite-v$version"
 url="https://github.com/$repo/releases/download/$tag"
 out="build/releases/$version"
+if [[ "${2:-}" != --publish ]]; then out="${out%/releases/*}/previews/$version"; fi
 feed="repos/$repo/contents/SnapLite/appcast.xml"
 python3 Updates/appcast.py "$app" "$out" "$url" "$notes"
 if [[ "${2:-}" != --publish ]]; then

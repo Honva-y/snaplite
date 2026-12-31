@@ -28,4 +28,4 @@ KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 security import "$TMP/cert.p12" -k "$KEYCHAIN" -P snaplite -T /usr/bin/codesign
 security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMP/cert.pem"
 rm -rf "$TMP"
-echo "已创建并信任证书：${NAME}。现在运行 Scripts/build-app.sh 会自动使用它。"
+echo "已创建并信任证书：${NAME}。请显式设置 SIGN_IDENTITY=\"$NAME\" 构建开发版。"

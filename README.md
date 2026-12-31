@@ -15,15 +15,11 @@ Scripts/build-app.sh --install  # 同时复制到 /Applications
 
 第一次运行会请求「屏幕录制」权限；勾选后需要**重新打开应用**。
 
-### 推荐：创建自签名证书，避免权限反复失效
+### 代码签名
 
-默认使用 ad-hoc 签名，每次重新编译签名都会变，系统会把它当成新应用，已授予的权限失效。运行一次：
+默认构建和发布使用固定的自签名证书 `Honva Developer ID`。正式发布按证书指纹和应用标识验签。开发时可用 `SIGN_IDENTITY=-` 显式指定临时签名。切换证书后，首次打开可能需要重新授权。
 
-```bash
-Scripts/make-signing-cert.sh
-```
-
-之后 `build-app.sh` 会自动用 "SnapLite Dev" 证书签名，重新编译不再丢权限。
+其他开发者可运行 `Scripts/make-signing-cert.sh` 创建本地开发证书，再执行 `SIGN_IDENTITY="SnapLite Dev" Scripts/build-app.sh`。
 
 ## 使用
 
